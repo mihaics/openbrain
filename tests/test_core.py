@@ -493,6 +493,67 @@ class TestMcpArgumentValidation:
         assert _string_list([' mcp ', '', 'manual'], 'sources') == ['mcp', 'manual']
 
 
+class TestSearchIncludeGeneral:
+    """include_general merges a scoped and a general search into one call."""
+
+    def _run(self, args):
+        import asyncio as _asyncio
+        import main
+
+        def fake(tags=None, tags_all=None, **kwargs):
+            ids = ['s1', 'both'] if (tags or tags_all) else ['both', 'g1']
+            return [{'id': i, 'content': i} for i in ids]
+
+        with patch('main.search_memories', side_effect=fake) as search, \
+                patch('main.create_validated_embedding', return_value=[0.0]) as embed:
+            out = _asyncio.run(main.handle_memory_search({'query': 'q', **args}))
+        return [m['id'] for m in json.loads(out[0].text)], search, embed
+
+    @pytest.mark.parametrize('field', ['tags', 'tags_all'])
+    def test_appends_only_new_records(self, field):
+        ids, search, embed = self._run({field: ['project:x'], 'include_general': True, 'limit': 15})
+        assert ids == ['s1', 'both', 'g1']
+        assert [c.kwargs['limit'] for c in search.call_args_list] == [15, 15]
+        assert embed.call_count == 1
+
+    def test_default_stays_scoped(self):
+        ids, search, _ = self._run({'tags': ['project:x']})
+        assert ids == ['s1', 'both'] and search.call_count == 1
+
+    def test_without_tags_searches_once(self):
+        _, search, _ = self._run({'include_general': True})
+        assert search.call_count == 1
+
+
+class TestApplyEdits:
+    def test_applies_in_order(self):
+        from main import _apply_edits
+        assert _apply_edits('a b c', [
+            {'old_text': 'a', 'new_text': 'x'}, {'old_text': 'x b', 'new_text': 'y'},
+        ]) == 'y c'
+
+    @pytest.mark.parametrize('edits', [
+        [], 'a', ['a'], [{'old_text': '', 'new_text': 'x'}], [{'old_text': 'a'}],
+        [{'old_text': 'missing', 'new_text': 'x'}], [{'old_text': 'dup', 'new_text': 'x'}],
+    ])
+    def test_rejects_bad_or_ambiguous_edits(self, edits):
+        from main import _apply_edits
+        with pytest.raises(ValueError):
+            _apply_edits('a dup dup', edits)
+
+    def test_handler_writes_nothing_when_an_edit_fails(self):
+        import asyncio as _asyncio
+        import main
+        with patch('main.get_memory_by_id', return_value={'content': 'abc', 'source': 's'}), \
+                patch('main.update_memory') as write:
+            with pytest.raises(ValueError):
+                _asyncio.run(main.handle_memory_update({
+                    'memory_id': str(uuid.uuid4()),
+                    'edits': [{'old_text': 'abc', 'new_text': 'x'}, {'old_text': 'zzz', 'new_text': ''}],
+                }))
+            write.assert_not_called()
+
+
 class TestFindDuplicates:
     """memory_find_duplicates query shape."""
 

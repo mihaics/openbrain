@@ -175,9 +175,9 @@ Primary MCP tools include:
 | Tool | Purpose |
 | --- | --- |
 | `memory_store` | Store a memory with embedding, entities, and tags |
-| `memory_search` | Hybrid full-text/vector search |
+| `memory_search` | Hybrid full-text/vector search; `include_general` adds untagged results to a tag-scoped search |
 | `memory_get` | Fetch one memory by ID |
-| `memory_update` | Update content, source, tags, or importance |
+| `memory_update` | Update content (in full or through `edits`), source, tags, or importance |
 | `memory_update_tags` | Replace tags while preserving tag provenance where possible |
 | `memory_delete` | Delete one memory |
 | `memory_bulk_delete` | Delete by filters, requires `confirm: true` |

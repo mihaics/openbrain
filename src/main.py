@@ -216,6 +216,24 @@ def _string_list(value: Any, field: str) -> Optional[List[str]]:
     return out
 
 
+def _apply_edits(content: str, edits: Any) -> str:
+    """Apply exact-match replacements in order; raise rather than guess."""
+    if not isinstance(edits, list) or not edits:
+        raise ValueError("edits must be a non-empty array")
+    for i, edit in enumerate(edits):
+        old = edit.get("old_text") if isinstance(edit, dict) else None
+        new = edit.get("new_text") if isinstance(edit, dict) else None
+        if not isinstance(old, str) or not old or not isinstance(new, str):
+            raise ValueError(f"edits[{i}] needs a non-empty old_text and a new_text string")
+        count = content.count(old)
+        if count != 1:
+            raise ValueError(
+                f"edits[{i}].old_text occurs {count} times, expected exactly 1; nothing was changed"
+            )
+        content = content.replace(old, new)
+    return content
+
+
 def _dict_arg(value: Any, field: str) -> Dict[str, Any]:
     if value is None:
         return {}
@@ -383,6 +401,7 @@ TOOLS: List[Tool] = [
                     "sources": {"type": "array", "items": {"type": "string"}, "description": "Filter by source values (e.g. claude-code, manual, web, mcp)"},
                     "tags": {"type": "array", "items": {"type": "string"}, "description": "Filter by tags: OR semantics — memory must contain any of these"},
                     "tags_all": {"type": "array", "items": {"type": "string"}, "description": "Filter by tags: AND semantics — memory must contain all of these"},
+                    "include_general": {"type": "boolean", "default": False, "description": "With tags or tags_all: also run the same search without the tag filters and append the records not already returned. One call replaces a scoped plus a general search; limit applies to each."},
                     "date_from": {"type": "string", "description": "From date (ISO 8601, e.g. '2026-04-01' or '2026-04-01T00:00:00')"},
                     "date_to": {"type": "string", "description": "To date (ISO 8601). Hint: for full-day inclusion use 'YYYY-MM-DDT23:59:59'"},
                     "importance_min": {"type": "number", "description": "Minimum importance threshold, 0-1"},
@@ -430,6 +449,8 @@ TOOLS: List[Tool] = [
                 "Partially update a memory — only fields you provide are changed. "
                 "If 'content' is updated, entities, auto-tags and the embedding are "
                 "recomputed automatically (user-supplied 'tags' still win). "
+                "To change part of a long memory, pass 'edits' instead of "
+                "resending the full 'content'. "
                 "Returns {updated: bool, reembedded: bool, tags: [...], entities: {...}}."
             ),
             annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),
@@ -437,7 +458,20 @@ TOOLS: List[Tool] = [
                 "type": "object",
                 "properties": {
                     "memory_id": {"type": "string", "description": "UUID of the memory"},
-                    "content": {"type": "string", "description": "New content; triggers re-embed + re-extract"},
+                    "content": {"type": "string", "description": "New full content; triggers re-embed + re-extract. Not together with 'edits'."},
+                    "edits": {
+                        "type": "array",
+                        "minItems": 1,
+                        "description": "Replacements applied in order to the stored content. Each old_text must occur exactly once; if any does not, nothing is written. Needs the exact text, so read it with memory_get (full) first.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "old_text": {"type": "string", "description": "Exact text to replace"},
+                                "new_text": {"type": "string", "description": "Replacement; empty deletes old_text"},
+                            },
+                            "required": ["old_text", "new_text"],
+                        },
+                    },
                     "tags": {"type": "array", "items": {"type": "string"}, "description": "Replace tag list (user-supplied)"},
                     "source": {"type": "string"},
                     "importance": {"type": "number", "description": "Importance 0-1"},
@@ -795,19 +829,25 @@ async def handle_memory_search(args: Dict) -> List[TextContent]:
         except EmbeddingError as e:
             print(f"Warning: text-only search: {e}", file=sys.stderr)
 
-    results = await asyncio.to_thread(
-        search_memories,
+    common = dict(
         query=query,
         embedding=embedding,
         limit=limit,
         sources=sources,
-        tags=tags,
-        tags_all=tags_all,
         date_from=date_from,
         date_to=date_to,
         importance_min=importance_min,
         importance_max=importance_max,
     )
+    results = await asyncio.to_thread(
+        search_memories, tags=tags, tags_all=tags_all, **common
+    )
+    if args.get("include_general") and (tags or tags_all):
+        general = await asyncio.to_thread(
+            search_memories, tags=None, tags_all=None, **common
+        )
+        seen = {str(m["id"]) for m in results}
+        results = list(results) + [m for m in general if str(m["id"]) not in seen]
 
     return _json(_serialize_memories(results, **_content_opts(args)))
 
@@ -898,6 +938,13 @@ async def handle_memory_get(args: Dict) -> List[TextContent]:
 async def handle_memory_update(args: Dict) -> List[TextContent]:
     memory_id = uuid.UUID(args["memory_id"])
     content = args.get("content")
+    if args.get("edits") is not None:
+        if content is not None:
+            raise ValueError("pass either content or edits, not both")
+        stored = await asyncio.to_thread(get_memory_by_id, memory_id)
+        if stored is None:
+            raise ValueError(f"no memory with id {memory_id}")
+        content = _apply_edits(stored["content"], args["edits"])
     if content is not None and (not isinstance(content, str) or not content.strip()):
         raise ValueError("content must be a non-empty string")
     user_tags = _string_list(args.get("tags"), "tags")
