@@ -52,7 +52,7 @@ from analytics.weekly_report import generate_weekly_report
 
 
 MEMORY_RECORD_SHAPE = (
-    "{id, source, content, tags, entities, importance, created_at, metadata, language?}"
+    "{id, source, content, tags, importance, created_at, metadata?, language?}"
 )
 
 ENTITY_TYPES = [
@@ -73,6 +73,11 @@ CONTENT_ARGS_DOC = {
         "type": "integer",
         "description": "Cap content length (snippet mode defaults to 240 if unset). Applies to 'full' and 'snippet' modes.",
         "minimum": 1,
+    },
+    "include_entities": {
+        "type": "boolean",
+        "description": "If true, include `entities` (extracted people, organizations, dates, ...). Off by default: it is usually larger than the content.",
+        "default": False,
     },
     "include_tag_sources": {
         "type": "boolean",
@@ -110,6 +115,7 @@ def _content_opts(args: Dict) -> Dict[str, Any]:
     return {
         "content_mode": mode,
         "content_max_chars": max_chars,
+        "include_entities": bool(args.get("include_entities")),
         "include_tag_sources": bool(args.get("include_tag_sources")),
         "include_score": bool(args.get("include_score")),
         "include_raw": bool(args.get("include_raw")),
@@ -225,7 +231,13 @@ def _require_entity_type(value: Any) -> str:
 
 
 def _json(payload: Any) -> List[TextContent]:
-    return [TextContent(type="text", text=json.dumps(payload, default=str, indent=2))]
+    # Compact on purpose: agents pay for every character of a tool result.
+    text = json.dumps(payload, default=str, separators=(",", ":"), ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # lone surrogates, e.g. from transcript files
+        text = json.dumps(payload, default=str, separators=(",", ":"))
+    return [TextContent(type="text", text=text)]
 
 
 def _apply_content_mode(
@@ -259,6 +271,7 @@ def _serialize_memory(
     *,
     content_mode: str = "full",
     content_max_chars: Optional[int] = None,
+    include_entities: bool = False,
     include_tag_sources: bool = False,
     include_score: bool = False,
     include_raw: bool = False,
@@ -270,7 +283,6 @@ def _serialize_memory(
         "source": mem.get("source"),
         "content": _apply_content_mode(mem.get("content"), content_mode, content_max_chars),
         "tags": mem.get("tags") or [],
-        "entities": mem.get("entities") or {},
         "importance": mem.get("importance"),
         "created_at": mem.get("created_at"),
     }
@@ -278,6 +290,8 @@ def _serialize_memory(
         out["language"] = mem["language"]
     if mem.get("metadata"):
         out["metadata"] = mem["metadata"]
+    if include_entities:
+        out["entities"] = mem.get("entities") or {}
     if include_tag_sources and mem.get("tag_sources"):
         out["tag_sources"] = mem["tag_sources"]
     if include_score and mem.get("score") is not None:
@@ -297,6 +311,7 @@ def _serialize_memories(
     *,
     content_mode: str = "full",
     content_max_chars: Optional[int] = None,
+    include_entities: bool = False,
     include_tag_sources: bool = False,
     include_score: bool = False,
     include_raw: bool = False,
@@ -306,6 +321,7 @@ def _serialize_memories(
             m,
             content_mode=content_mode,
             content_max_chars=content_max_chars,
+            include_entities=include_entities,
             include_tag_sources=include_tag_sources,
             include_score=include_score,
             include_raw=include_raw,

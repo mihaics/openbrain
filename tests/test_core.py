@@ -283,6 +283,18 @@ class TestSerialization:
         with_sources = _serialize_memory(self._sample(), include_tag_sources=True)
         assert with_sources['tag_sources'] == {'x': 'user'}
 
+    def test_entities_opt_in(self):
+        from main import _content_opts, _serialize_memory
+        sample = {**self._sample(), 'entities': {'people': ['Ada']}}
+        assert 'entities' not in _serialize_memory(sample, **_content_opts({}))
+        out = _serialize_memory(sample, **_content_opts({'include_entities': True}))
+        assert out['entities'] == {'people': ['Ada']}
+
+    def test_json_output_is_compact_and_survives_lone_surrogates(self):
+        from main import _json
+        assert _json({'a': ['é', 1]})[0].text == '{"a":["é",1]}'
+        _json({'a': '\ud83d'})[0].text.encode('utf-8')
+
 
 class TestDatabaseQueries:
     """Test database query functions (with mocking)."""
